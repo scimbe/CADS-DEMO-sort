@@ -41,7 +41,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # since. The operator's call: track the latest RELEASE TAG automatically instead of either extreme.
 # A tag only exists once upstream has cut and (per its own release process) reviewed a release, so
 # this keeps the "not `main`" property while never going stale -- and the resolved tag is printed at
-# build time, so every build log still records exactly what shipped. CT_AGENT_REF still overrides to
+# build time, so every build log still records exactly what shipped. Only stable tags (vX.Y.Z) are
+# considered: pre-releases (e.g. v0.9.0-ctwrap.rc.N) sort above them and must never be picked up implicitly. CT_AGENT_REF still overrides to
 # a specific tag for the rare case that needs pinning (e.g. investigating a regression a new release
 # introduced); leave it unset for the normal "always latest release" behavior.
 #
@@ -62,7 +63,7 @@ WORKDIR /build
 RUN set -eu; \
     ref="${CT_AGENT_REF:-}"; \
     if [ -z "$ref" ]; then \
-      ref="$(git ls-remote --tags --refs --sort='-v:refname' https://github.com/scimbe/ct-agent.git | head -1 | sed 's#.*refs/tags/##')"; \
+      ref="$(git ls-remote --tags --refs --sort='-v:refname' https://github.com/scimbe/ct-agent.git | sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)"; \
       [ -n "$ref" ] || { echo "could not resolve the latest ct-agent release tag" >&2; exit 1; }; \
     fi; \
     echo "building ct-agent @ ${ref}"; \
@@ -107,9 +108,17 @@ COPY --from=ct-agent-builder /tmp/ct-agent /usr/local/bin/ct-agent
 #  gosu lets a root-started container step down to an unprivileged user via exec (no extra
 # process, signals/PID pass straight through) -- see docker-entrypoint-dropperms.sh below for
 # why this image needs to start as root at all rather than just declaring `USER node`.
+#
+# apt-get upgrade: Debian security fixes released since the digest-pinned base was built. npm, corepack
+# and yarn are removed: this image never runs a package manager (the bridge has no npm dependencies),
+# and their bundled node_modules (tar, cross-spawn, glob, ...) were the source of most image-scan findings.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends python3 tini gosu \
     && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+              /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+              /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-* \
     && /usr/local/bin/ct-agent --version </dev/null
 # /var/lib/sort-demo is the mountpoint for the writable sort_demo_waiting_room volume (join
 # requests, approvals, pending grants) -- chown it here so a freshly-created named volume
